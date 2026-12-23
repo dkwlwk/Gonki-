@@ -267,15 +267,22 @@ const parts=Array.from({length:50},()=>{const m=new T.Mesh(new T.BoxGeometry(.35
 function puff(x,y,z,n,col,sp=5){while(n--){const p=parts[pi++%50];p.position.set(x,y+.3,z);p.v.set(rnd(-sp,sp),rnd(1,sp),rnd(-sp,sp));p.life=.6;p.material.color.set(col);p.visible=true}}
 
 /* ---------- Сеть ---------- */
-const N={ws:null,room:null,you:null,bots:3};let sendT=0;
+const N={ws:null,room:null,you:null,bots:3,tries:0,rx:0,tm:0};let sendT=0;
 const tx=m=>{if(N.ws?.readyState==1)N.ws.send(JSON.stringify(m))},me0=()=>({name:S.name||'Игрок',car:S.car,col:S.col}),look0=()=>tx({t:'me',...me0()});
 function view(v){$('panel').hidden=v=='net';$('net').hidden=v!='net';$('play').textContent=N.room?'Готово':'Играть';$('friends').hidden=!!N.room;resize()}
 function connect(first){$('nMsg').textContent='Подключаюсь…';if(N.ws?.readyState==1)return tx(first);N.ws?.close();
  const ws=N.ws=new WebSocket((location.protocol=='https:'?'wss://':'ws://')+location.host);
  ws.onopen=()=>tx(first);ws.onmessage=e=>{if(N.ws==ws)rx(JSON.parse(e.data))};
- ws.onclose=()=>{if(N.ws!=ws)return;N.ws=N.room=null;if(G.net)toMenu(true);lobbyUI();$('nMsg').textContent='Связь с сервером пропала. Зайди ещё раз.'}}
-function rx(m){
- if(m.t=='room'){N.room=m;N.you=m.you;$('nMsg').textContent='';lobbyUI()}
+ ws.onclose=()=>{if(N.ws!=ws)return;N.ws=null;if(G.net)toMenu(true);if(N.room&&N.tries++<25){$('nMsg').textContent='Возвращаемся в комнату…';clearTimeout(N.tm);N.tm=setTimeout(resume,N.tries<3?400:2000);return}
+  forget();lobbyUI();$('nMsg').textContent='Нет связи с сервером. Проверь интернет и зайди ещё раз.'}}
+/* Телефон рвёт связь, когда игра свёрнута: возвращаемся на своё место по ключу */
+const forget=()=>{N.room=null;try{sessionStorage.removeItem('room')}catch(e){}};
+function resume(){const r=N.room;if(!r||document.hidden)return;clearTimeout(N.tm);if(N.ws?.readyState==0)return;const t0=N.rx,ws=N.ws;connect({t:'back',code:r.code,key:r.key});
+ if(ws?.readyState==1)N.tm=setTimeout(()=>{if(N.rx==t0&&N.ws==ws){N.ws=null;ws.close();if(G.net)toMenu(true);resume()}},2500)}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&N.room){N.tries=0;resume()}});addEventListener('online',()=>resume());
+function rx(m){N.rx++;
+ if(m.t=='gone'){forget();lobbyUI();$('nMsg').textContent='Эта комната уже закрылась. Создай новую.'}
+ else if(m.t=='room'){N.room=m;N.you=m.you;N.tries=0;try{sessionStorage.setItem('room',JSON.stringify({code:m.code,key:m.key}))}catch(e){}$('nMsg').textContent='';lobbyUI()}
  else if(m.t=='err')$('nMsg').textContent=m.m;
  else if(m.t=='go'){document.activeElement?.blur?.();start(m)}
  else if(!G.net)return;
@@ -285,7 +292,7 @@ function rx(m){
 function netSend(dt){sendT+=dt;if(sendT<.06)return;sendT=0;const r=v=>Math.round((v||0)*100)/100;
  tx({t:'s',c:G.cars.filter(c=>c.own&&c.alive).map(c=>[c.id,r(c.x),r(c.y),r(c.z),r(c.h),r(c.sp),r(c.sv),r(c.vy),c.air?1:0,c.l,c.nt?1:0]),k:out.splice(0,100)})}
 function lobbyUI(){const m=N.room;$('nJoin').hidden=!!m;$('nRoom').hidden=!m;if(m){const host=m.host==m.you,L=$('rList');$('rCode').textContent=m.code;L.textContent='';
-  for(const p of m.players){const li=document.createElement('li'),s=document.createElement('small');li.style.borderColor=COLS[p.col%7];li.textContent=p.name+(p.id==m.you?' (ты)':'');s.textContent=CARS[p.car%CARS.length].n+(p.id==m.host?', хозяин':'');li.append(s);L.append(li)}
+  for(const p of m.players){const li=document.createElement('li'),s=document.createElement('small');li.style.borderColor=COLS[p.col%7];li.textContent=p.name+(p.id==m.you?' (ты)':p.away?' (вне игры)':'');li.style.opacity=p.away?.55:1;s.textContent=CARS[p.car%CARS.length].n+(p.id==m.host?', хозяин':'');li.append(s);L.append(li)}
   const mx=8-m.players.length;N.bots=Math.min(N.bots,mx);$('bN2').textContent=N.bots;$('rBots').hidden=$('rStart').hidden=!host||m.playing;$('rWait').hidden=host&&!m.playing;$('rWait').textContent=m.playing?'Гонка уже идёт, подожди следующую.':'Ждём, когда хозяин комнаты начнёт.'}
  if(G.mode=='menu')view($('net').hidden?'panel':'net')}
 
@@ -368,10 +375,11 @@ $('nName').value=S.name||'';$('nName').oninput=()=>{S.name=$('nName').value.trim
 $('nCreate').onclick=()=>{audio();connect({t:'create',...me0()})};
 $('nEnter').onclick=()=>{audio();const c=$('nCode').value.trim();if(!/^\d{4}$/.test(c)){$('nMsg').textContent='Код состоит из 4 цифр';return}connect({t:'join',code:c,...me0()})};
 $('rStart').onclick=()=>{audio();tx({t:'start',bots:N.bots})};$('rCar').onclick=()=>view('panel');
-$('rLeave').onclick=()=>{tx({t:'leave'});N.room=null;lobbyUI()};
+$('rLeave').onclick=()=>{tx({t:'leave'});forget();lobbyUI()};
 $('bMinus').onclick=()=>{N.bots=Math.max(0,N.bots-1);lobbyUI()};$('bPlus').onclick=()=>{N.bots++;lobbyUI()};
 $('rShare').onclick=async()=>{const url=location.origin+'/?r='+N.room.code;try{if(navigator.share)await navigator.share({title:'Гонки на выбывание',text:'Заходи в мою комнату: '+N.room.code,url});else{await navigator.clipboard.writeText(url);$('rShare').textContent='Ссылка скопирована';setTimeout(()=>$('rShare').textContent='Позвать друзей',2000)}}catch(e){}};
-{const r=new URLSearchParams(location.search).get('r');if(/^\d{4}$/.test(r||'')){$('nCode').value=r;setTimeout(()=>view('net'))}}
+{const r=new URLSearchParams(location.search).get('r');if(/^\d{4}$/.test(r||'')){$('nCode').value=r;setTimeout(()=>view('net'))}
+ let o;try{o=JSON.parse(sessionStorage.getItem('room'))}catch(e){}if(o?.key&&(!r||r==o.code))setTimeout(()=>{view('net');connect({t:'back',code:o.code,key:o.key})})}
 
 /* ---------- Управление ---------- */
 const hold=(id,on,off)=>{const b=$(id);b.addEventListener('pointerdown',e=>{e.preventDefault();try{b.setPointerCapture(e.pointerId)}catch(_){}b.classList.add('on');on()});for(const x of['pointerup','pointercancel','lostpointercapture'])b.addEventListener(x,()=>{b.classList.remove('on');off?.()})};
